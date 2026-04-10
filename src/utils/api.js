@@ -81,25 +81,28 @@ export async function analyzeCrop(base64, mime, cropName, onStatus = () => {}) {
   onStatus({ type: "analyzing" });
   const img = await compressImage(base64, mime);
 
-  const body = JSON.stringify({
-    contents: [{
-      parts: [
-        { inline_data: { mime_type: img.mime, data: img.base64 } },
-        { text: `Crop type: ${cropName}. ${PROMPT}` },
-      ],
-    }],
-    generationConfig: {
+  const buildBody = (model) => {
+    const generationConfig = {
       temperature: 0.1,
       maxOutputTokens: 2048,
-      thinkingConfig: { thinkingBudget: 0 },
-    },
-    safetySettings: [
-      { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
-      { category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" },
-      { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
-      { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" },
-    ],
-  });
+      ...(model.includes("2.5") ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+    };
+    return JSON.stringify({
+      contents: [{
+        parts: [
+          { inline_data: { mime_type: img.mime, data: img.base64 } },
+          { text: `Crop type: ${cropName}. ${PROMPT}` },
+        ],
+      }],
+      generationConfig,
+      safetySettings: [
+        { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
+        { category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" },
+        { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
+        { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" },
+      ],
+    });
+  };
 
   let res = null;
   let usedKey = null;
@@ -113,7 +116,7 @@ export async function analyzeCrop(base64, mime, cropName, onStatus = () => {}) {
         res = await fetch(url, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body,
+          body: buildBody(model),
         });
       } catch {
         continue;
@@ -138,14 +141,15 @@ export async function analyzeCrop(base64, mime, cropName, onStatus = () => {}) {
     }
     onStatus({ type: "analyzing" });
 
-    const url = `${BASE}/${MODELS[0]}:generateContent?key=${keys[0].trim()}`;
+    const fallbackModel = MODELS[0];
+    const url = `${BASE}/${fallbackModel}:generateContent?key=${keys[0].trim()}`;
     res = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body,
+      body: buildBody(fallbackModel),
     });
     usedKey = keys[0];
-    usedModel = MODELS[0];
+    usedModel = fallbackModel;
 
     if (res.status === 429 || res.status === 503) {
       throw new Error("All API keys are quota-limited. Please wait a minute and try again.");
@@ -157,7 +161,7 @@ export async function analyzeCrop(base64, mime, cropName, onStatus = () => {}) {
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
     const msg = data?.error?.message || "";
-    if (res.status === 400) throw new Error("Invalid image format. Please try a different photo.");
+    if (res.status === 400) throw new Error(msg ? `Request error: ${msg}` : "Invalid image format. Please try a different photo.");
     if (res.status === 403) throw new Error("Invalid Gemini API key. Check REACT_APP_GEMINI_KEY_1 in .env.");
     throw new Error(msg || `Gemini error (${res.status}). Please try again.`);
   }
